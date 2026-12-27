@@ -7,17 +7,16 @@ import subprocess
 OUTPUT = "wildlife_video.mp4"
 
 SCRIPT = (
-    "The blue whale is the largest animal on Earth. "
-    "It lives in oceans around the world. "
-    "Despite its enormous size, it feeds mainly on tiny "
-    "sea creatures called krill. Blue whales produce "
-    "powerful sounds that travel long distances underwater. "
-    "These amazing animals are an important part of ocean life. "
-    "Protecting the oceans helps protect blue whales."
+    "نیلی وہیل دنیا کا سب سے بڑا جانور ہے۔ "
+    "یہ سمندروں میں رہتی ہے اور اس کی خوراک چھوٹی سمندری مخلوقات "
+    "جنہیں کرل کہا جاتا ہے، پر مشتمل ہوتی ہے۔ "
+    "نیلی وہیل کی آواز بہت طاقتور ہوتی ہے اور پانی میں دور تک سفر کرتی ہے۔ "
+    "یہ حیرت انگیز جانور سمندری زندگی کا ایک اہم حصہ ہے۔ "
+    "سمندروں کی حفاظت کرنا نیلی وہیل کی حفاظت کے لیے بھی ضروری ہے۔"
 )
 
 HEADERS = {
-    "User-Agent": "WildWondersAI/1.0 (educational video project)"
+    "User-Agent": "WildWondersAI/1.0"
 }
 
 
@@ -45,7 +44,6 @@ def search_images(query):
 
     data = get_json(url)
     results = data.get("query", {}).get("search", [])
-
     titles = [item["title"] for item in results]
 
     if not titles:
@@ -77,17 +75,16 @@ def search_images(query):
             continue
 
         info = info_list[0]
-        mime = info.get("mime", "")
 
-        if not mime.startswith("image/"):
+        if not info.get("mime", "").startswith("image/"):
             continue
 
-        url = info.get("thumburl") or info.get("url")
+        image_url = info.get("thumburl") or info.get("url")
 
-        if url:
+        if image_url:
             images.append({
                 "title": page.get("title", "Unknown"),
-                "url": url,
+                "url": image_url,
                 "source": info.get("descriptionurl", "")
             })
 
@@ -117,17 +114,55 @@ def get_images():
     raise Exception("No images found from Wikimedia Commons.")
 
 
-def download_image(url, filename):
+def download_file(url, filename):
     request = urllib.request.Request(url, headers=HEADERS)
 
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=120) as response:
         content = response.read()
 
     if len(content) < 1000:
-        raise Exception("Image file is too small.")
+        raise Exception("Downloaded file is too small.")
 
     with open(filename, "wb") as file:
         file.write(content)
+
+
+def create_urdu_voice():
+    api_key = os.environ.get("JSF_API_KEY")
+    voice_id = os.environ.get("JSF_VOICE_ID")
+
+    if not api_key or not voice_id:
+        raise Exception("JSF API secrets are missing.")
+
+    print("Generating Urdu voice with JSF Labs")
+
+    payload = {
+        "text": SCRIPT,
+        "voice_id": voice_id,
+        "speed": 1
+    }
+
+    request = urllib.request.Request(
+        "https://www.jsflabs.io/api/v1/text-to-speech",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "x-api-key": api_key,
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+
+    with urllib.request.urlopen(request, timeout=180) as response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    audio_url = result.get("data", {}).get("audio_url")
+
+    if not audio_url:
+        raise Exception("JSF Labs did not return an audio URL.")
+
+    download_file(audio_url, "narration.mp3")
+
+    print("Urdu narration downloaded successfully.")
 
 
 def make_video():
@@ -141,7 +176,7 @@ def make_video():
         filename = "image_" + str(index) + ".jpg"
 
         try:
-            download_image(item["url"], filename)
+            download_file(item["url"], filename)
             downloaded.append(filename)
 
             credits.append(
@@ -156,12 +191,7 @@ def make_video():
     if not downloaded:
         raise Exception("Could not download any images.")
 
-    print("Creating narration")
-
-    from gtts import gTTS
-
-    speech = gTTS(text=SCRIPT, lang="en")
-    speech.save("narration.mp3")
+    create_urdu_voice()
 
     with open("slides.txt", "w", encoding="utf-8") as file:
         for filename in downloaded:
