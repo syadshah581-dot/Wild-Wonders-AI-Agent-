@@ -2,8 +2,8 @@ import os
 import json
 import urllib.parse
 import urllib.request
+import urllib.error
 import subprocess
-import re
 import time
 
 OUTPUT = "wildlife_video.mp4"
@@ -43,7 +43,7 @@ def get_json(url):
         )
 
 
-def download_file(url, filename):
+def download_file(url, filename, minimum_size=1000):
     request = urllib.request.Request(
         url,
         headers=HEADERS
@@ -55,8 +55,10 @@ def download_file(url, filename):
     ) as response:
         content = response.read()
 
-    if len(content) < 10000:
-        raise Exception("Downloaded video/audio is too small.")
+    if len(content) < minimum_size:
+        raise Exception(
+            "Downloaded file is too small: " + filename
+        )
 
     with open(filename, "wb") as file:
         file.write(content)
@@ -159,7 +161,8 @@ def download_videos(videos):
 
             download_file(
                 video["url"],
-                filename
+                filename,
+                10000
             )
 
             downloaded.append(filename)
@@ -190,37 +193,87 @@ def download_videos(videos):
 
 
 def create_urdu_voice():
-    api_key = os.environ.get("JSF_API_KEY")
-    voice_id = os.environ.get("JSF_VOICE_ID")
+    api_key = os.environ.get("JSF_API_KEY", "").strip()
+    voice_id = os.environ.get("JSF_VOICE_ID", "").strip()
 
-    if not api_key or not voice_id:
-        raise Exception("JSF voice secrets are missing.")
+    if not api_key:
+        raise Exception("JSF_API_KEY secret is missing.")
+
+    if not voice_id:
+        raise Exception("JSF_VOICE_ID secret is missing.")
+
+    if not api_key.startswith("jsf_"):
+        raise Exception(
+            "JSF API key format is incorrect. "
+            "Check the JSF_API_KEY GitHub secret."
+        )
+
+    if not voice_id.startswith("jsf_"):
+        raise Exception(
+            "Voice ID format is incorrect. "
+            "Check the JSF_VOICE_ID GitHub secret."
+        )
 
     print("Generating narration using your cloned voice")
+    print("Sending request to JSF Labs...")
 
     payload = {
         "text": SCRIPT,
         "voice_id": voice_id,
-        "speed": 1
+        "speed": 1,
+        "model": "jsf_fi"
     }
 
     request = urllib.request.Request(
         "https://www.jsflabs.io/api/v1/text-to-speech",
-        data=json.dumps(payload).encode("utf-8"),
+        data=json.dumps(
+            payload,
+            ensure_ascii=False
+        ).encode("utf-8"),
         headers={
             "x-api-key": api_key,
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "Accept": "application/json"
         },
         method="POST"
     )
 
-    with urllib.request.urlopen(
-        request,
-        timeout=180
-    ) as response:
-        result = json.loads(
-            response.read().decode("utf-8")
+    try:
+        with urllib.request.urlopen(
+            request,
+            timeout=180
+        ) as response:
+            response_text = response.read().decode("utf-8")
+
+    except urllib.error.HTTPError as error:
+        error_body = error.read().decode(
+            "utf-8",
+            errors="replace"
         )
+
+        print("JSF Labs HTTP ERROR:", error.code)
+        print("JSF Labs RESPONSE:", error_body)
+
+        raise Exception(
+            "JSF Labs rejected the voice request. "
+            "See the RESPONSE above for the exact reason."
+        )
+
+    except urllib.error.URLError as error:
+        raise Exception(
+            "Could not connect to JSF Labs: "
+            + str(error.reason)
+        )
+
+    try:
+        result = json.loads(response_text)
+    except json.JSONDecodeError:
+        raise Exception(
+            "JSF Labs returned invalid JSON: "
+            + response_text[:1000]
+        )
+
+    print("JSF Labs response received.")
 
     audio_url = (
         result.get("data", {}).get("audio_url")
@@ -228,14 +281,21 @@ def create_urdu_voice():
     )
 
     if not audio_url:
-        raise Exception(
-            "JSF Labs did not return an audio URL: "
-            + str(result)
+        print(
+            "JSF Labs response:",
+            json.dumps(result, ensure_ascii=False)
         )
+
+        raise Exception(
+            "JSF Labs did not provide an audio URL."
+        )
+
+    print("Downloading cloned voice audio...")
 
     download_file(
         audio_url,
-        "narration.mp3"
+        "narration.mp3",
+        1000
     )
 
     print("Cloned voice downloaded successfully.")
@@ -258,33 +318,50 @@ def get_audio_duration():
     return float(result.stdout.strip())
 
 
-def create_video_list(clips, audio_duration):
-    # Add real clips until their combined duration
-    # is sufficient for the narration.
-    # Reusing a clip is only a fallback.
+def get_video_duration(clip):
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            clip
+        ],
+        capture_output=True,
+        text=True,
+        check=True
+    )
 
+    return float(result.stdout.strip())
+
+
+def create_video_list(clips, audio_duration):
     playlist = []
     total_duration = 0
 
+    clip_durations = {}
+
+    for clip in clips:
+        try:
+            clip_durations[clip] = get_video_duration(clip)
+        except Exception as error:
+            print("Invalid video clip:", clip, error)
+
+    valid_clips = [
+        clip for clip in clips
+        if clip in clip_durations
+        and clip_durations[clip] > 0
+    ]
+
+    if not valid_clips:
+        raise Exception(
+            "No valid video clips could be processed."
+        )
+
     while total_duration < audio_duration + 2:
-        for clip in clips:
+        for clip in valid_clips:
             playlist.append(clip)
-
-            result = subprocess.run(
-                [
-                    "ffprobe",
-                    "-v", "error",
-                    "-show_entries", "format=duration",
-                    "-of", "default=noprint_wrappers=1:nokey=1",
-                    clip
-                ],
-                capture_output=True,
-                text=True,
-                check=True
-            )
-
-            duration = float(result.stdout.strip())
-            total_duration += duration
+            total_duration += clip_durations[clip]
 
             if total_duration >= audio_duration + 2:
                 break
