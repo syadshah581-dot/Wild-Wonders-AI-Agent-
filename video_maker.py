@@ -3,6 +3,8 @@ import json
 import urllib.parse
 import urllib.request
 import subprocess
+import re
+import time
 
 OUTPUT = "wildlife_video.mp4"
 
@@ -15,116 +17,176 @@ SCRIPT = (
     "سمندروں کی حفاظت کرنا نیلی وہیل کی حفاظت کے لیے بھی ضروری ہے۔"
 )
 
+SEARCH_TERMS = [
+    "blue whale underwater",
+    "blue whale swimming ocean",
+    "whales underwater"
+]
+
 HEADERS = {
     "User-Agent": "WildWondersAI/1.0"
 }
 
 
 def get_json(url):
-    request = urllib.request.Request(url, headers=HEADERS)
+    request = urllib.request.Request(
+        url,
+        headers=HEADERS
+    )
 
-    with urllib.request.urlopen(request, timeout=40) as response:
-        return json.loads(response.read().decode("utf-8"))
+    with urllib.request.urlopen(
+        request,
+        timeout=60
+    ) as response:
+        return json.loads(
+            response.read().decode("utf-8")
+        )
 
 
-def search_images(query):
+def download_file(url, filename):
+    request = urllib.request.Request(
+        url,
+        headers=HEADERS
+    )
+
+    with urllib.request.urlopen(
+        request,
+        timeout=180
+    ) as response:
+        content = response.read()
+
+    if len(content) < 10000:
+        raise Exception("Downloaded video/audio is too small.")
+
+    with open(filename, "wb") as file:
+        file.write(content)
+
+
+def search_pixabay_videos(query):
+    api_key = os.environ.get("PIXABAY_API_KEY")
+
+    if not api_key:
+        raise Exception("PIXABAY_API_KEY is missing.")
+
     params = {
-        "action": "query",
-        "list": "search",
-        "srsearch": query,
-        "srnamespace": "6",
-        "srlimit": "15",
-        "format": "json"
+        "key": api_key,
+        "q": query,
+        "video_type": "film",
+        "category": "animals",
+        "safesearch": "true",
+        "order": "popular",
+        "per_page": 8
     }
 
     url = (
-        "https://commons.wikimedia.org/w/api.php?"
+        "https://pixabay.com/api/videos/?"
         + urllib.parse.urlencode(params)
     )
 
     data = get_json(url)
-    results = data.get("query", {}).get("search", [])
-    titles = [item["title"] for item in results]
 
-    if not titles:
-        return []
+    videos = []
 
-    image_params = {
-        "action": "query",
-        "titles": "|".join(titles),
-        "prop": "imageinfo",
-        "iiprop": "url|mime",
-        "iiurlwidth": "1280",
-        "format": "json"
-    }
+    for item in data.get("hits", []):
+        streams = item.get("videos", {})
 
-    image_url = (
-        "https://commons.wikimedia.org/w/api.php?"
-        + urllib.parse.urlencode(image_params)
-    )
+        video = (
+            streams.get("medium")
+            or streams.get("small")
+            or streams.get("large")
+        )
 
-    image_data = get_json(image_url)
-    pages = image_data.get("query", {}).get("pages", {})
-
-    images = []
-
-    for page in pages.values():
-        info_list = page.get("imageinfo", [])
-
-        if not info_list:
+        if not video:
             continue
 
-        info = info_list[0]
+        video_url = video.get("url")
 
-        if not info.get("mime", "").startswith("image/"):
+        if not video_url:
             continue
 
-        image_url = info.get("thumburl") or info.get("url")
+        videos.append({
+            "url": video_url,
+            "page": item.get("pageURL", ""),
+            "user": item.get("user", "Unknown"),
+            "id": item.get("id")
+        })
 
-        if image_url:
-            images.append({
-                "title": page.get("title", "Unknown"),
-                "url": image_url,
-                "source": info.get("descriptionurl", "")
-            })
-
-    return images
+    return videos
 
 
-def get_images():
-    searches = [
-        "blue whale",
-        "Balaenoptera musculus",
-        "blue whale ocean"
-    ]
+def get_video_results():
+    all_videos = []
+    used_ids = set()
 
-    for term in searches:
-        print("Searching:", term)
+    for term in SEARCH_TERMS:
+        print("Searching real videos:", term)
 
         try:
-            images = search_images(term)
+            results = search_pixabay_videos(term)
 
-            if images:
-                print("Images found:", len(images))
-                return images
+            for video in results:
+                if video["id"] not in used_ids:
+                    used_ids.add(video["id"])
+                    all_videos.append(video)
+
+            if len(all_videos) >= 5:
+                break
+
+            time.sleep(2)
 
         except Exception as error:
-            print("Search problem:", error)
+            print("Pixabay search error:", error)
 
-    raise Exception("No images found from Wikimedia Commons.")
+    if not all_videos:
+        raise Exception(
+            "No real wildlife videos found on Pixabay."
+        )
+
+    print("Real video results:", len(all_videos))
+
+    return all_videos[:5]
 
 
-def download_file(url, filename):
-    request = urllib.request.Request(url, headers=HEADERS)
+def download_videos(videos):
+    downloaded = []
+    credits = []
 
-    with urllib.request.urlopen(request, timeout=120) as response:
-        content = response.read()
+    for index, video in enumerate(videos):
+        filename = "wildlife_clip_" + str(index) + ".mp4"
 
-    if len(content) < 1000:
-        raise Exception("Downloaded file is too small.")
+        try:
+            print("Downloading real video:", filename)
 
-    with open(filename, "wb") as file:
-        file.write(content)
+            download_file(
+                video["url"],
+                filename
+            )
+
+            downloaded.append(filename)
+
+            credits.append(
+                "Pixabay contributor: "
+                + video["user"]
+                + " | "
+                + video["page"]
+            )
+
+        except Exception as error:
+            print("Video download failed:", error)
+
+    if not downloaded:
+        raise Exception(
+            "Could not download any real video clips."
+        )
+
+    with open(
+        "video_credits.txt",
+        "w",
+        encoding="utf-8"
+    ) as file:
+        file.write("\n".join(credits))
+
+    return downloaded
 
 
 def create_urdu_voice():
@@ -132,9 +194,9 @@ def create_urdu_voice():
     voice_id = os.environ.get("JSF_VOICE_ID")
 
     if not api_key or not voice_id:
-        raise Exception("JSF API secrets are missing.")
+        raise Exception("JSF voice secrets are missing.")
 
-    print("Generating Urdu voice with JSF Labs")
+    print("Generating narration using your cloned voice")
 
     payload = {
         "text": SCRIPT,
@@ -152,80 +214,159 @@ def create_urdu_voice():
         method="POST"
     )
 
-    with urllib.request.urlopen(request, timeout=180) as response:
-        result = json.loads(response.read().decode("utf-8"))
+    with urllib.request.urlopen(
+        request,
+        timeout=180
+    ) as response:
+        result = json.loads(
+            response.read().decode("utf-8")
+        )
 
-    audio_url = result.get("data", {}).get("audio_url")
+    audio_url = (
+        result.get("data", {}).get("audio_url")
+        or result.get("audio_url")
+    )
 
     if not audio_url:
-        raise Exception("JSF Labs did not return an audio URL.")
+        raise Exception(
+            "JSF Labs did not return an audio URL: "
+            + str(result)
+        )
 
-    download_file(audio_url, "narration.mp3")
+    download_file(
+        audio_url,
+        "narration.mp3"
+    )
 
-    print("Urdu narration downloaded successfully.")
+    print("Cloned voice downloaded successfully.")
+
+
+def get_audio_duration():
+    result = subprocess.run(
+        [
+            "ffprobe",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            "narration.mp3"
+        ],
+        capture_output=True,
+        text=True,
+        check=True
+    )
+
+    return float(result.stdout.strip())
+
+
+def create_video_list(clips, audio_duration):
+    # Add real clips until their combined duration
+    # is sufficient for the narration.
+    # Reusing a clip is only a fallback.
+
+    playlist = []
+    total_duration = 0
+
+    while total_duration < audio_duration + 2:
+        for clip in clips:
+            playlist.append(clip)
+
+            result = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    clip
+                ],
+                capture_output=True,
+                text=True,
+                check=True
+            )
+
+            duration = float(result.stdout.strip())
+            total_duration += duration
+
+            if total_duration >= audio_duration + 2:
+                break
+
+        if len(playlist) > 30:
+            raise Exception(
+                "Not enough video footage for narration."
+            )
+
+    with open(
+        "video_list.txt",
+        "w",
+        encoding="utf-8"
+    ) as file:
+        for clip in playlist:
+            file.write(
+                "file '" + os.path.abspath(clip) + "'\n"
+            )
+
+    print("Total footage seconds:", total_duration)
 
 
 def make_video():
-    print("Starting video creation")
+    print("================================")
+    print("WILD WONDERS VIDEO SYSTEM")
+    print("Real moving wildlife footage")
+    print("================================")
 
-    images = get_images()
-    downloaded = []
-    credits = []
+    videos = get_video_results()
 
-    for index, item in enumerate(images[:5]):
-        filename = "image_" + str(index) + ".jpg"
-
-        try:
-            download_file(item["url"], filename)
-            downloaded.append(filename)
-
-            credits.append(
-                item["title"] + " | " + item["source"]
-            )
-
-            print("Downloaded:", filename)
-
-        except Exception as error:
-            print("Image download error:", error)
-
-    if not downloaded:
-        raise Exception("Could not download any images.")
+    clips = download_videos(videos)
 
     create_urdu_voice()
 
-    with open("slides.txt", "w", encoding="utf-8") as file:
-        for filename in downloaded:
-            file.write("file '" + filename + "'\n")
-            file.write("duration 6\n")
+    audio_duration = get_audio_duration()
 
-        file.write("file '" + downloaded[-1] + "'\n")
+    print("Narration duration:", audio_duration)
 
-    with open("image_credits.txt", "w", encoding="utf-8") as file:
-        file.write("\n".join(credits))
+    create_video_list(
+        clips,
+        audio_duration
+    )
 
-    print("Creating MP4")
+    print("Editing real video footage...")
 
-    subprocess.run([
-        "ffmpeg", "-y",
-        "-f", "concat",
-        "-safe", "0",
-        "-i", "slides.txt",
-        "-i", "narration.mp3",
-        "-vf",
-        "scale=1280:720:force_original_aspect_ratio=decrease,"
-        "pad=1280:720:(ow-iw)/2:(oh-ih)/2,"
-        "format=yuv420p",
-        "-c:v", "libx264",
-        "-c:a", "aac",
-        "-pix_fmt", "yuv420p",
-        "-shortest",
-        OUTPUT
-    ], check=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", "video_list.txt",
+            "-i", "narration.mp3",
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-vf",
+            "scale=1280:720:force_original_aspect_ratio=increase,"
+            "crop=1280:720,"
+            "fps=30,"
+            "format=yuv420p",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-shortest",
+            "-movflags", "+faststart",
+            OUTPUT
+        ],
+        check=True
+    )
 
-    if not os.path.exists(OUTPUT) or os.path.getsize(OUTPUT) < 10000:
-        raise Exception("Video output is missing or too small.")
+    if (
+        not os.path.exists(OUTPUT)
+        or os.path.getsize(OUTPUT) < 10000
+    ):
+        raise Exception("Final video was not created.")
 
-    print("VIDEO CREATED SUCCESSFULLY:", OUTPUT)
+    print("================================")
+    print("VIDEO CREATED SUCCESSFULLY")
+    print(OUTPUT)
+    print("================================")
 
 
 if __name__ == "__main__":
