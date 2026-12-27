@@ -1,4 +1,4 @@
-name: Wild Wonders Daily Research
+name: Wild Wonders Video Maker
 
 on:
   workflow_dispatch:
@@ -9,24 +9,39 @@ permissions:
   contents: read
 
 jobs:
-  research:
+  make-video:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Get project files
+      - name: Download project
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Install Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Run research agent
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python packages
+        run: |
+          pip install gTTS
+
+      - name: Run research
         run: python agent.py
 
-      - name: Save research report
+      - name: Create wildlife video
+        run: python video_maker.py
+
+      - name: Save completed video
         uses: actions/upload-artifact@v4
         with:
-          name: wildlife-research-report
-          path: research_report.md
+          name: wildlife-video
+          path: |
+            wildlife_video.mp4
+            research_report.md
           if-no-files-found: error
+          retention-days: 30
