@@ -28,7 +28,7 @@ jobs:
 
       - name: Install Python packages
         run: |
-          pip install gTTS
+          pip install requests gTTS
 
       - name: Run research
         run: python agent.py
@@ -37,6 +37,7 @@ jobs:
         env:
           JSF_API_KEY: ${{ secrets.JSF_API_KEY }}
           JSF_VOICE_ID: ${{ secrets.JSF_VOICE_ID }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
         run: python video_maker.py
 
       - name: Save completed video
